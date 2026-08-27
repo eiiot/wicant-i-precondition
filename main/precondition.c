@@ -191,8 +191,10 @@ static bool activation_is_release(const message_payload_t *msg, const twai_messa
 #define PARKING_SAFETY_COMMAND_BYTE 4U
 #define PARKING_SAFETY_SESSION_GAP_US 5000000
 #define PARKING_SAFETY_START_DELAY_US 1000000
-#define PARKING_SAFETY_RETRY_US 2000000
-#define PARKING_SAFETY_MAX_ATTEMPTS 3U
+#define PARKING_SAFETY_SHORT_RETRY_US 2000000
+#define PARKING_SAFETY_MEDIUM_RETRY_US 5000000
+#define PARKING_SAFETY_LONG_RETRY_US 10000000
+#define PARKING_SAFETY_MAX_ATTEMPTS 5U
 #define PARKING_SAFETY_SEQUENCE_FRAMES 6U
 
 static int64_t parking_safety_last_state_ts = 0;
@@ -201,6 +203,16 @@ static uint8_t parking_safety_sequence_remaining = 0U;
 static uint8_t parking_safety_attempts = 0U;
 // Stay idle until the first 0x171 frame establishes a vehicle session.
 static bool parking_safety_done_for_session = true;
+
+static int64_t parking_safety_retry_delay_us(uint8_t attempts) {
+    if (attempts <= 2U) {
+        return PARKING_SAFETY_SHORT_RETRY_US;
+    }
+    if (attempts == 3U) {
+        return PARKING_SAFETY_MEDIUM_RETRY_US;
+    }
+    return PARKING_SAFETY_LONG_RETRY_US;
+}
 
 static void send_parking_safety_off_frame(bool pressed) {
     twai_message_t packet = {0};
@@ -947,7 +959,8 @@ static void precondition_global_tick(sm_t *sm) {
                 && now >= parking_safety_next_attempt_ts) {
             parking_safety_sequence_remaining = PARKING_SAFETY_SEQUENCE_FRAMES;
             parking_safety_attempts++;
-            parking_safety_next_attempt_ts = now + PARKING_SAFETY_RETRY_US;
+            parking_safety_next_attempt_ts = now
+                + parking_safety_retry_delay_us(parking_safety_attempts);
             ESP_LOGI(TAG, "Parking safety auto-disable attempt %u",
                 (unsigned int)parking_safety_attempts);
         }
