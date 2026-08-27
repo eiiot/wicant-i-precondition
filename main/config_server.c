@@ -157,7 +157,8 @@ const char device_config_default[] = R"json({
 "mqtt_status_topic":"wican/%s/can/status",
 "precon_mode":"once",
 "precon_button":"sw_star",
-"precon_press":"short"
+"precon_press":"short",
+"parking_auto_disable":"disable"
 })json";
 static device_config_t device_config;
 TimerHandle_t xrestartTimer;
@@ -2052,6 +2053,23 @@ static void config_server_load_cfg(char *cfg)
 	ESP_LOGE(TAG, "device_config.precon_press: %s", device_config.precon_press);
 	//*****
 
+	// Added after initial release. Keep existing installations opt-in.
+	key = cJSON_GetObjectItem(root,"parking_auto_disable");
+	if(key == 0)
+	{
+		strcpy(device_config.parking_auto_disable, "disable");
+	}
+	else if(strlen(key->valuestring) > sizeof(device_config.parking_auto_disable))
+	{
+		goto config_error;
+	}
+	else
+	{
+		strcpy(device_config.parking_auto_disable, key->valuestring);
+	}
+	ESP_LOGE(TAG, "device_config.parking_auto_disable: %s", device_config.parking_auto_disable);
+	//*****
+
 	//*****
 	key = cJSON_GetObjectItem(root,"mqtt_tx_topic");
 	if(key == 0 || (strlen(key->valuestring) > sizeof(device_config.mqtt_tx_topic)))
@@ -3049,4 +3067,17 @@ int8_t config_server_precon_press(void)
 		return PRESS_LONG;
 	}
 	return PRESS_SHORT;
+}
+
+int8_t config_server_parking_auto_disable(void)
+{
+	if(strcmp(device_config.parking_auto_disable, "enable") == 0)
+	{
+		return 1;
+	}
+	if(strcmp(device_config.parking_auto_disable, "disable") == 0)
+	{
+		return 0;
+	}
+	return -1;
 }

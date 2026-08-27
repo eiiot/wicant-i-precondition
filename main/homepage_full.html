@@ -1363,6 +1363,15 @@
                         </select>
                     </td>
                 </tr>
+                <tr>
+                    <td>Parking Collision Avoidance at Startup:</td>
+                    <td>
+                        <select id="parking_auto_disable" name="parking_auto_disable" onchange="submit_enable();">
+                            <option value="disable">Leave unchanged</option>
+                            <option value="enable">Automatically disable</option>
+                        </select>
+                    </td>
+                </tr>
                 <tr class="can1_row" style="display:none">
                     <td>CAN Connection Mode:</td>
                     <td>
@@ -2881,6 +2890,7 @@ function loadAutoTable(jsonData) {
         obj["precon_mode"] = document.getElementById("precon_mode").value;
         obj["precon_button"] = document.getElementById("precon_button").value;
         obj["precon_press"] = document.getElementById("precon_press").value;
+        obj["parking_auto_disable"] = document.getElementById("parking_auto_disable").value;
 		var configJSON = JSON.stringify(obj);
 		const xhttp = new XMLHttpRequest();
 		xhttp.onload = function() {
@@ -3200,6 +3210,7 @@ function loadAutoTable(jsonData) {
             document.getElementById("precon_button").value = obj.precon_button;
             // config saved by older firmware has no precon_press key
             document.getElementById("precon_press").value = obj.precon_press || "short";
+            document.getElementById("parking_auto_disable").value = obj.parking_auto_disable || "disable";
             syncPreconButtonToggle();
 			if(obj.batt_alert_time == "1") {
 				document.getElementById("batt_alert_time").selectedIndex = "0";

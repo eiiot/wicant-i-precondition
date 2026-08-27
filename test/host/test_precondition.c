@@ -57,6 +57,7 @@ static int8_t cfg_press = PRESS_SHORT;
 int8_t config_server_precon_button(void) { return cfg_button; }
 int8_t config_server_precon_mode(void) { return cfg_mode; }
 int8_t config_server_precon_press(void) { return cfg_press; }
+int8_t config_server_parking_auto_disable(void) { return 0; }
 
 #include "persistent_settings.c"
 #include "precondition.c"
