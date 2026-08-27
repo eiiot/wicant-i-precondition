@@ -189,30 +189,17 @@ static bool activation_is_release(const message_payload_t *msg, const twai_messa
 #define PARKING_SAFETY_ENABLED_MASK 0x02U
 #define PARKING_SAFETY_OFF_COMMAND 0x20U
 #define PARKING_SAFETY_COMMAND_BYTE 4U
-#define PARKING_SAFETY_SESSION_GAP_US 5000000
-#define PARKING_SAFETY_START_DELAY_US 1000000
-#define PARKING_SAFETY_SHORT_RETRY_US 2000000
-#define PARKING_SAFETY_MEDIUM_RETRY_US 5000000
-#define PARKING_SAFETY_LONG_RETRY_US 10000000
-#define PARKING_SAFETY_MAX_ATTEMPTS 5U
+#define PARKING_SAFETY_BUS_ACTIVE_US 1000000
+#define PARKING_SAFETY_RETRY_US 2000000
+#define PARKING_SAFETY_MAX_ATTEMPTS 3U
 #define PARKING_SAFETY_SEQUENCE_FRAMES 6U
 
 static int64_t parking_safety_last_state_ts = 0;
 static int64_t parking_safety_next_attempt_ts = 0;
 static uint8_t parking_safety_sequence_remaining = 0U;
 static uint8_t parking_safety_attempts = 0U;
-// Stay idle until the first 0x171 frame establishes a vehicle session.
+// Armed by the existing 0x038 READY edge after the car starts.
 static bool parking_safety_done_for_session = true;
-
-static int64_t parking_safety_retry_delay_us(uint8_t attempts) {
-    if (attempts <= 2U) {
-        return PARKING_SAFETY_SHORT_RETRY_US;
-    }
-    if (attempts == 3U) {
-        return PARKING_SAFETY_MEDIUM_RETRY_US;
-    }
-    return PARKING_SAFETY_LONG_RETRY_US;
-}
 
 static void send_parking_safety_off_frame(bool pressed) {
     twai_message_t packet = {0};
@@ -945,7 +932,7 @@ static const sm_state_t S_WAIT_STOPPED = {
 static void precondition_global_tick(sm_t *sm) {
     int64_t now = sm_now(sm);
     bool parking_safety_bus_active = parking_safety_last_state_ts != 0
-        && ts_elapsed(now, parking_safety_last_state_ts) < PARKING_SAFETY_START_DELAY_US;
+        && ts_elapsed(now, parking_safety_last_state_ts) < PARKING_SAFETY_BUS_ACTIVE_US;
     if (precon_config.parking_auto_disable
             && parking_safety_bus_active
             && !parking_safety_done_for_session) {
@@ -959,8 +946,7 @@ static void precondition_global_tick(sm_t *sm) {
                 && now >= parking_safety_next_attempt_ts) {
             parking_safety_sequence_remaining = PARKING_SAFETY_SEQUENCE_FRAMES;
             parking_safety_attempts++;
-            parking_safety_next_attempt_ts = now
-                + parking_safety_retry_delay_us(parking_safety_attempts);
+            parking_safety_next_attempt_ts = now + PARKING_SAFETY_RETRY_US;
             ESP_LOGI(TAG, "Parking safety auto-disable attempt %u",
                 (unsigned int)parking_safety_attempts);
         }
@@ -982,19 +968,11 @@ static void precondition_global_rx(sm_t *sm, const twai_message_t *to_push, can_
             && rx_bus == CAR_BUS
             && to_push->identifier == PARKING_SAFETY_STATE_ID
             && to_push->data_length_code > PARKING_SAFETY_STATE_BYTE) {
-        int64_t now = sm_now(sm);
-        bool new_session = parking_safety_last_state_ts == 0
-            || ts_elapsed(now, parking_safety_last_state_ts) > PARKING_SAFETY_SESSION_GAP_US;
         bool enabled = (to_push->data[PARKING_SAFETY_STATE_BYTE]
             & PARKING_SAFETY_ENABLED_MASK) != 0U;
-        parking_safety_last_state_ts = now;
+        parking_safety_last_state_ts = sm_now(sm);
 
-        if (new_session) {
-            parking_safety_sequence_remaining = 0U;
-            parking_safety_attempts = 0U;
-            parking_safety_done_for_session = !enabled;
-            parking_safety_next_attempt_ts = now + PARKING_SAFETY_START_DELAY_US;
-        } else if (!parking_safety_done_for_session && !enabled) {
+        if (!parking_safety_done_for_session && !enabled) {
             parking_safety_done_for_session = true;
             parking_safety_sequence_remaining = 0U;
             ESP_LOGI(TAG, "Parking safety auto-disable confirmed");
@@ -1009,6 +987,15 @@ static void precondition_global_rx(sm_t *sm, const twai_message_t *to_push, can_
         bool ready = POWER_STATUS_READY(to_push->data[0]);
         if (ready != platform.car_in_ready) {
             platform.car_in_ready = ready;
+            if (precon_config.parking_auto_disable) {
+                parking_safety_sequence_remaining = 0U;
+                parking_safety_attempts = 0U;
+                parking_safety_done_for_session = !ready;
+                if (ready) {
+                    parking_safety_next_attempt_ts = sm_now(sm)
+                        + PRECONDITION_CAR_START_DELAY_US;
+                }
+            }
             ESP_LOGI(TAG, "car power: %s", ready ? "ready" : "off");
             sm_send_event(sm, ready ? EV_CAR_READY : EV_CAR_NOT_READY);
         }
