@@ -54,9 +54,11 @@ BaseType_t xQueuePeek(QueueHandle_t qh, void *item, TickType_t w) {
 static int8_t cfg_button = SW_STAR;
 static int8_t cfg_mode = ONCE;
 static int8_t cfg_press = PRESS_SHORT;
+static bool cfg_parking_auto_disable = false;
 int8_t config_server_precon_button(void) { return cfg_button; }
 int8_t config_server_precon_mode(void) { return cfg_mode; }
 int8_t config_server_precon_press(void) { return cfg_press; }
+int8_t config_server_parking_auto_disable(void) { return cfg_parking_auto_disable ? 1 : 0; }
 
 #include "persistent_settings.c"
 #include "precondition.c"
@@ -80,6 +82,7 @@ static void release(void) { uint8_t d[8] = {0}; rx_frame(0x448, d, CAN_BUS_0); }
 static void toggle(void)  { press(); fake_now += 100000; release(); }
 static void car_status(uint8_t b, can_bus_t bus) { uint8_t d[8] = {0}; d[1] = b; rx_frame(0x2AD, d, bus); }
 static void car_power(bool ready) { uint8_t d[8] = {0}; d[0] = ready ? 0x04 : 0x00; rx_frame(0x038, d, CAN_BUS_0); }
+static void parking_state(bool enabled) { uint8_t d[8] = {0}; d[3] = enabled ? 0x03 : 0x01; rx_frame(0x171, d, CAN_BUS_0); }
 
 // Model the two firmware workers in deterministic order: the timing task runs
 // the state machine, then the lower-priority persistence task gets CPU time.
@@ -723,6 +726,37 @@ static void run_once_ignores_stored_latch(void) {
     expect_state("active");                     // not managed
 }
 
+static void run_parking_disable_after_ready_delay(void) {
+    cfg_parking_auto_disable = true;
+    precondition_init();
+    parking_state(true);
+    car_power(true);
+    sent_count = 0;
+
+    for (uint32_t i = 0; i < (PRECONDITION_CAR_START_DELAY_US / 40000U) - 1U; i++) {
+        parking_state(true);                     // 0x171 is periodic on the real bus
+        tick1();
+    }
+    CHECK(sent_count == 0);
+    parking_state(true);
+    tick1();                                      // arm the command sequence at 8 seconds
+    CHECK(sent_count == 0);
+    for (int i = 0; i < 6; i++) {
+        parking_state(true);
+        tick1();
+    }
+    CHECK(sent_count == 6);
+    for (int i = 0; i < 6; i++) {
+        CHECK(sent[i].bus == CAR_BUS);
+        CHECK(sent[i].msg.identifier == PARKING_SAFETY_COMMAND_ID);
+        CHECK(sent[i].msg.data[4] == (i < 3 ? PARKING_SAFETY_OFF_COMMAND : 0));
+    }
+
+    parking_state(false);                         // confirmation cancels retries
+    advance_us(PARKING_SAFETY_RETRY_US * 2);
+    CHECK(sent_count == 6);
+}
+
 // ---- suite table ----
 // each suite runs in its own forked process: the config snapshot, repeating
 // latch, fake NVS, and platform discovery flags all live in process statics
@@ -744,6 +778,7 @@ static const suite_t suites[] = {
     {"precondition persistent write retry", PERSISTENT, PRESS_SHORT, run_persistent_write_retry},
     {"precondition persistent write retry limit", PERSISTENT, PRESS_SHORT, run_persistent_write_retry_limit},
     {"precondition once ignores stored latch", ONCE, PRESS_SHORT, run_once_ignores_stored_latch},
+    {"parking disable after ready delay", ONCE, PRESS_SHORT, run_parking_disable_after_ready_delay},
 };
 #define NUM_SUITES (sizeof(suites) / sizeof(suites[0]))
 

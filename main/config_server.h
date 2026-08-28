@@ -141,6 +141,7 @@ typedef struct _device_config
     char precon_mode[16];
     char precon_button[32];
     char precon_press[16];
+    char parking_auto_disable[10];
 }device_config_t;
 
 
@@ -208,3 +209,4 @@ char *config_server_get_status_json(bool remove_sensitive_info);
 int8_t config_server_precon_button(void);
 int8_t config_server_precon_mode(void);
 int8_t config_server_precon_press(void);
+int8_t config_server_parking_auto_disable(void);

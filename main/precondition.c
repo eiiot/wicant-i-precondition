@@ -181,6 +181,36 @@ static bool activation_is_release(const message_payload_t *msg, const twai_messa
 #define CAR_BUS CAN_BUS_0
 #define HEAD_UNIT_BUS CAN_BUS_1
 
+// ********************* parking safety auto-disable *********************
+
+#define PARKING_SAFETY_STATE_ID 0x171U
+#define PARKING_SAFETY_COMMAND_ID 0x4A8U
+#define PARKING_SAFETY_STATE_BYTE 3U
+#define PARKING_SAFETY_ENABLED_MASK 0x02U
+#define PARKING_SAFETY_OFF_COMMAND 0x20U
+#define PARKING_SAFETY_COMMAND_BYTE 4U
+#define PARKING_SAFETY_BUS_ACTIVE_US 1000000
+#define PARKING_SAFETY_RETRY_US 2000000
+#define PARKING_SAFETY_MAX_ATTEMPTS 3U
+#define PARKING_SAFETY_SEQUENCE_FRAMES 6U
+
+static int64_t parking_safety_last_state_ts = 0;
+static int64_t parking_safety_next_attempt_ts = 0;
+static uint8_t parking_safety_sequence_remaining = 0U;
+static uint8_t parking_safety_attempts = 0U;
+// Armed by the existing 0x038 READY edge after the car starts.
+static bool parking_safety_done_for_session = true;
+
+static void send_parking_safety_off_frame(bool pressed) {
+    twai_message_t packet = {0};
+    packet.identifier = PARKING_SAFETY_COMMAND_ID;
+    packet.data_length_code = 8U;
+    if (pressed) {
+        packet.data[PARKING_SAFETY_COMMAND_BYTE] = PARKING_SAFETY_OFF_COMMAND;
+    }
+    can_send(CAR_BUS, &packet, 1);
+}
+
 #define SECONDS_UNTIL_START(elapsed) \
     (((elapsed) >= PRECONDITION_STARTED_TIMEOUT_US) ? 0U : \
      ((PRECONDITION_STARTED_TIMEOUT_US - (elapsed)) / 1000000U))
@@ -305,6 +335,7 @@ static struct {
     int8_t button_type;
     int8_t press_type;
     int8_t mode;
+    bool parking_auto_disable;
 } precon_config;
 
 // ********************* repeating-mode latch *********************
@@ -899,6 +930,28 @@ static const sm_state_t S_WAIT_STOPPED = {
 // ********************* global hooks *********************
 
 static void precondition_global_tick(sm_t *sm) {
+    int64_t now = sm_now(sm);
+    bool parking_safety_bus_active = parking_safety_last_state_ts != 0
+        && ts_elapsed(now, parking_safety_last_state_ts) < PARKING_SAFETY_BUS_ACTIVE_US;
+    if (precon_config.parking_auto_disable
+            && parking_safety_bus_active
+            && !parking_safety_done_for_session) {
+        if (parking_safety_sequence_remaining > 0U) {
+            // Captured command is three 0x20 press frames, then three zero
+            // release frames, one per 40 ms tick.
+            send_parking_safety_off_frame(
+                parking_safety_sequence_remaining > (PARKING_SAFETY_SEQUENCE_FRAMES / 2U));
+            parking_safety_sequence_remaining--;
+        } else if (parking_safety_attempts < PARKING_SAFETY_MAX_ATTEMPTS
+                && now >= parking_safety_next_attempt_ts) {
+            parking_safety_sequence_remaining = PARKING_SAFETY_SEQUENCE_FRAMES;
+            parking_safety_attempts++;
+            parking_safety_next_attempt_ts = now + PARKING_SAFETY_RETRY_US;
+            ESP_LOGI(TAG, "Parking safety auto-disable attempt %u",
+                (unsigned int)parking_safety_attempts);
+        }
+    }
+
     // long press mode: trigger once when the hold crosses the threshold, without
     // waiting for the release frame. state only becomes pressed via the rx hook,
     // so this does nothing when the activation button is disabled
@@ -911,6 +964,21 @@ static void precondition_global_tick(sm_t *sm) {
 }
 
 static void precondition_global_rx(sm_t *sm, const twai_message_t *to_push, can_bus_t rx_bus) {
+    if (precon_config.parking_auto_disable
+            && rx_bus == CAR_BUS
+            && to_push->identifier == PARKING_SAFETY_STATE_ID
+            && to_push->data_length_code > PARKING_SAFETY_STATE_BYTE) {
+        bool enabled = (to_push->data[PARKING_SAFETY_STATE_BYTE]
+            & PARKING_SAFETY_ENABLED_MASK) != 0U;
+        parking_safety_last_state_ts = sm_now(sm);
+
+        if (!parking_safety_done_for_session && !enabled) {
+            parking_safety_done_for_session = true;
+            parking_safety_sequence_remaining = 0U;
+            ESP_LOGI(TAG, "Parking safety auto-disable confirmed");
+        }
+    }
+
     // 0x038 power status: the low nibble of byte 0 reads 0x04 while the car is
     // in READY. only act on edges
     if (IS_POWER_STATUS_FRAME(to_push->identifier)
@@ -919,6 +987,15 @@ static void precondition_global_rx(sm_t *sm, const twai_message_t *to_push, can_
         bool ready = POWER_STATUS_READY(to_push->data[0]);
         if (ready != platform.car_in_ready) {
             platform.car_in_ready = ready;
+            if (precon_config.parking_auto_disable) {
+                parking_safety_sequence_remaining = 0U;
+                parking_safety_attempts = 0U;
+                parking_safety_done_for_session = !ready;
+                if (ready) {
+                    parking_safety_next_attempt_ts = sm_now(sm)
+                        + PRECONDITION_CAR_START_DELAY_US;
+                }
+            }
             ESP_LOGI(TAG, "car power: %s", ready ? "ready" : "off");
             sm_send_event(sm, ready ? EV_CAR_READY : EV_CAR_NOT_READY);
         }
@@ -995,6 +1072,7 @@ void precondition_init(void) {
     precon_config.button_type = config_server_precon_button();
     precon_config.press_type = config_server_precon_press();
     precon_config.mode = config_server_precon_mode();
+    precon_config.parking_auto_disable = config_server_parking_auto_disable() == 1;
 
     if (precon_config.mode == PERSISTENT) {
         // Currently our only persistent setting is whether persistent

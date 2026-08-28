@@ -33,3 +33,4 @@
 int8_t config_server_precon_button(void);
 int8_t config_server_precon_mode(void);
 int8_t config_server_precon_press(void);
+int8_t config_server_parking_auto_disable(void);
